@@ -360,10 +360,82 @@
       const onlyListed = document.getElementById('only-listed').checked;
       const showFavs   = document.getElementById('show-favorites').checked;
       const sortOrder  = document.getElementById('sort-order').value;
-      if (onlyListed) tokens = tokens.filter(t => t.listed);
-      if (showFavs)    tokens = tokens.filter(t => favorites.has(t.id.toString()));
-      if (sortOrder==='asc')  tokens.sort((a,b)=>a.price - b.price);
-      if (sortOrder==='desc') tokens.sort((a,b)=>b.price - a.price);
+      
+      let finalTokens = [];
+      
+      if (showFavs && favorites.size > 0) {
+        // Fetch all favorites separately (bypassing emoji filter)
+        const favIds = Array.from(favorites);
+        const gqlFavs = `
+        {
+          token(
+            where: {
+              _and: [
+                { fa_contract: { _eq: "${CONTRACT}" } },
+                { token_id: { _in: [${favIds.join(',')}] } }
+              ]
+            }
+          ) {
+            token_id
+            name
+            thumbnail_uri
+            listings_active { price_xtz }
+          }
+        }`;
+        
+        try {
+          const respFavs = await fetch('https://data.objkt.com/v3/graphql', {
+            method:'POST',
+            headers:{ 'Content-Type':'application/json' },
+            body: JSON.stringify({ query: gqlFavs })
+          });
+          const dataFavs = await respFavs.json();
+          
+          if (dataFavs.data && dataFavs.data.token) {
+            let favTokens = dataFavs.data.token.map(t => ({
+              id:    t.token_id,
+              name:  t.name,
+              hash:  (t.thumbnail_uri||'').replace('ipfs://',''),
+              price: (t.listings_active[0]?.price_xtz||0)/1e6,
+              listed: t.listings_active.length > 0,
+              isFavorite: true
+            }));
+            
+            // Apply only-listed filter to favorites if needed
+            if (onlyListed) favTokens = favTokens.filter(t => t.listed);
+            
+            // Sort favorites
+            if (sortOrder==='asc')  favTokens.sort((a,b)=>a.price - b.price);
+            if (sortOrder==='desc') favTokens.sort((a,b)=>b.price - a.price);
+            
+            finalTokens.push(...favTokens);
+          }
+        } catch (err) {
+          console.error('Error fetching favorites:', err);
+        }
+        
+        // Add filtered search results (excluding favorites to avoid duplicates)
+        let searchTokens = [...tokens];
+        if (onlyListed) searchTokens = searchTokens.filter(t => t.listed);
+        
+        // Remove any tokens that are already in favorites
+        const favIdSet = new Set(favIds.map(id => id.toString()));
+        searchTokens = searchTokens.filter(t => !favIdSet.has(t.id.toString()));
+        
+        // Sort search results
+        if (sortOrder==='asc')  searchTokens.sort((a,b)=>a.price - b.price);
+        if (sortOrder==='desc') searchTokens.sort((a,b)=>b.price - a.price);
+        
+        finalTokens.push(...searchTokens);
+      } else {
+        // Normal filtering when favorites not shown
+        finalTokens = [...tokens];
+        if (onlyListed) finalTokens = finalTokens.filter(t => t.listed);
+        if (sortOrder==='asc')  finalTokens.sort((a,b)=>a.price - b.price);
+        if (sortOrder==='desc') finalTokens.sort((a,b)=>b.price - a.price);
+      }
+      
+      tokens = finalTokens;
 
       // Render gallery
       const gallery = document.getElementById('gallery');
@@ -373,9 +445,43 @@
         return;
       }
 
+      let favoritesRendered = 0;
+      let searchResultsHeaderAdded = false;
+
       for (const t of tokens) {
         const imgUrl = t.hash ? `https://ipfs.io/ipfs/${t.hash}` : '';
-        const isFav  = favorites.has(t.id.toString());
+        const isFav  = t.isFavorite || favorites.has(t.id.toString());
+        
+        // Add favorites header before first favorite
+        if (showFavs && isFav && favoritesRendered === 0) {
+          const favHeader = document.createElement('div');
+          favHeader.style.gridColumn = '1 / -1';
+          favHeader.style.margin = '0 0 15px 0';
+          favHeader.style.padding = '10px 0';
+          favHeader.style.textAlign = 'center';
+          favHeader.style.color = '#f1c40f';
+          favHeader.style.fontWeight = 'bold';
+          favHeader.style.fontSize = '1.2em';
+          favHeader.textContent = '★ Favorites ★';
+          gallery.append(favHeader);
+        }
+        
+        // Add search results header before first non-favorite
+        if (showFavs && !isFav && !searchResultsHeaderAdded && favoritesRendered > 0) {
+          const separator = document.createElement('div');
+          separator.style.gridColumn = '1 / -1';
+          separator.style.borderTop = '1px solid #333';
+          separator.style.margin = '30px 0 20px 0';
+          separator.style.padding = '10px 0';
+          separator.style.textAlign = 'center';
+          separator.style.color = '#888';
+          separator.style.fontSize = '1.1em';
+          separator.textContent = 'Search Results';
+          gallery.append(separator);
+          searchResultsHeaderAdded = true;
+        }
+        
+        if (isFav) favoritesRendered++;
 
         // Create card
         const card = document.createElement('div');
